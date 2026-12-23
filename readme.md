@@ -10,6 +10,7 @@ distances to avoid truncating the channel list during import.
 Default 'TG List' is 'BM' (Brandmeister).
 
 Based on repeaerbook API: <https://www.repeaterbook.com/wiki/doku.php?id=api>
+You need an app_token from the previous link, please select option 'I use an approved app and need my token'.
 Please note: Program is tested for 'Outside of North America', North America may have different data structures.
 I'm working with German localized OpenGD77 CPS and therefore the created CSV files use German locale!
 
