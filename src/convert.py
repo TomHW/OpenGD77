@@ -53,8 +53,8 @@ def get_repeaters(url, ua, at):
 	    'User-Agent': ua,
 	    'X-RB-App-Token': at
 	}
-	response = requests.get(url, headers=headers)
-	if(response.status_code < 400 ):
+	response = requests.get(url, headers=headers, allow_redirects=False)
+	if(response.status_code < 300 ):
 		result = []
 		repeaters = json.loads(response.content)['results']
 #		print(repeaters)
@@ -65,6 +65,9 @@ def get_repeaters(url, ua, at):
 		return result
 	else:
 		print(response.status_code)
+		if(response.status_code == 429):
+			sys.stderr.write('Rate limit exceeded; please wait before trying again.')
+			exit(-1)
 		return None
 
 #Map repeaterbook entry to GD77 channel format
@@ -154,10 +157,7 @@ def get_distance(chnDict):
 	return distance(float(chnDict['Latitude'].replace(',', '.')), float(chnDict['Longitude'].replace(',', '.')), lat, lon)
 
 def main(argv):
-	confn = "convert.yaml"
-	if(len(argv) > 0):
-		confn = argv[0]
-	with open(confn,"r") as conffile:
+	with open("convert.yaml","r") as conffile:
 		data = yaml.load(conffile,Loader=yaml.SafeLoader)
 
 	myCountry = data['Country']		# Repeaterbook query for this country
