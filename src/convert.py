@@ -28,6 +28,7 @@ import csv
 import sys
 import pickle
 import yaml
+import time
 
 # globals for get_distance lambda expression
 lat = 0.0
@@ -53,31 +54,33 @@ def get_repeaters(url, ua, at):
 	    'User-Agent': ua,
 	    'X-RB-App-Token': at
 	}
-	response = requests.get(url, headers=headers, allow_redirects=False)
-	if(response.status_code < 300 ):
-		result = []
-		repeaters = json.loads(response.content)['results']
-#		print(repeaters)
-		for rep in repeaters:
-			if(rep['Operational Status'] == 'On-air' and (rep['DMR'] == 'Yes' or rep['FM Analog'] == 'Yes')):
-#				print(rep)
-				result.append(rep)
-		return result
-	elif(response.status_code < 400):
-		sys.stderr.write('Redirects prohibited, processing stopped.')
-		exit(-2)
-	elif(response.status_code == 429):
-		if('Retry-After' in response.headers()):
-			ra = response.headers('Retry-After')
-			print(f'Rate limit exceeded, waiting for {ra} seconds!')
-			sleep(ra)
-			return None
+	for i in range(1, 3):
+		response = requests.get(url, headers=headers, allow_redirects=False)
+		if(response.status_code < 300 ):
+			result = []
+			repeaters = json.loads(response.content)['results']
+			for rep in repeaters:
+				if(rep['Operational Status'] == 'On-air' and (rep['DMR'] == 'Yes' or rep['FM Analog'] == 'Yes')):
+					result.append(rep)
+			return result
+		elif(response.status_code < 400):
+			sys.stderr.write('Redirects prohibited, processing stopped.')
+			exit(-2)
+		elif(response.status_code == 429):
+			ra = response.headers.get('Retry-After')
+			if(not ra is None):
+				print(f'{i}. Request: Rate limit exceeded, waiting for {ra} seconds!')
+				time.sleep(int(ra))
+				print('Proceeding...')
+				continue
+			else:
+				sys.stderr.write('Rate limit exceeded; please wait before trying again.')
+				exit(-1)
 		else:
-			sys.stderr.write('Rate limit exceeded; please wait before trying again.')
-			exit(-1)
-	else:
-		print(response.status_code)
-		return None
+			print(response.status_code)
+			return None
+	sys.stderr.write('Multiple rate limit exceptions, stopped!')
+	exit(-1)
 
 #Map repeaterbook entry to GD77 channel format
 def map_rep2chn(rep, ts1_ta, ts2_ta, fm_bw):
@@ -178,6 +181,10 @@ def main(argv):
 	at = data['API-Token']
 	ua = data['User-Agent']
 	
+	if(not at.startswith('app')):
+		sys.stderr.write('Invalid token!')
+		exit(-3)
+	
 	if(mode == 'Load'):
 		with open('dump.bin', 'rb') as dumpfile:
 			channels2m = pickle.load(dumpfile)
@@ -255,6 +262,7 @@ def main(argv):
 			channelTypesDict[elem].sort(key=get_channelNameDistance)
 			znswriter.writerow([elem] + list((str(nd[0]) for nd in channelTypesDict[elem])) + list([None for i in range(rowct - len(channelTypesDict[elem]) -1)]))
 
+	print('Done')
 	exit(0)
 	
 
