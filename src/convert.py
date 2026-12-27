@@ -63,11 +63,20 @@ def get_repeaters(url, ua, at):
 #				print(rep)
 				result.append(rep)
 		return result
-	else:
-		print(response.status_code)
-		if(response.status_code == 429):
+	elif(response.status_code < 400):
+		sys.stderr.write('Redirects prohibited, processing stopped.')
+		exit(-2)
+	elif(response.status_code == 429):
+		if('Retry-After' in response.headers()):
+			ra = response.headers('Retry-After')
+			print(f'Rate limit exceeded, waiting for {ra} seconds!')
+			sleep(ra)
+			return None
+		else:
 			sys.stderr.write('Rate limit exceeded; please wait before trying again.')
 			exit(-1)
+	else:
+		print(response.status_code)
 		return None
 
 #Map repeaterbook entry to GD77 channel format
