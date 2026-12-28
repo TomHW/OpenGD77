@@ -29,13 +29,21 @@ import sys
 import pickle
 import yaml
 import time
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+import atexit
+from click.exceptions import FileError
+import os
 
 # globals for get_distance lambda expression
 lat = 0.0
 lon = 0.0
 
+# global for Retry-After
+retry_after_date = None
+
 #Calculate the orthodrom between two positions
-def distance(lat1, lon1, lat2, lon2):
+def distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 	earthRadius = 6371.0  # km
 	phi1 = math.radians(lat1)
 	phi2 = math.radians(lat2)
@@ -48,8 +56,26 @@ def distance(lat1, lon1, lat2, lon2):
 	d = earthRadius * c  # in km
 	return d
 
+#Get timespan from Retry-After header
+def retry_after_seconds(value: str | None, now: datetime) -> int | None:
+    if value is None:
+        return None
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return int(value)
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            return None
+        return max(0, ceil((retry_at - now).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 #Download repeaters from repeaterbook (json format)
-def get_repeaters(url, ua, at):
+def get_repeaters(url: str, ua: str, at: str) -> [str] | None:
+	global retry_after_date
+	
 	headers = {
 	    'User-Agent': ua,
 	    'X-RB-App-Token': at
@@ -67,8 +93,9 @@ def get_repeaters(url, ua, at):
 			sys.stderr.write('Redirects prohibited, processing stopped.')
 			exit(-2)
 		elif(response.status_code == 429):
-			ra = response.headers.get('Retry-After')
+			ra = retry_after_seconds(response.headers.get('Retry-After'), datetime.now())
 			if(not ra is None):
+				retry_after_date = datetime.now() + timedelta(seconds=ra)
 				print(f'{i}. Request: Rate limit exceeded, waiting for {ra} seconds!')
 				time.sleep(int(ra))
 				print('Proceeding...')
@@ -76,6 +103,8 @@ def get_repeaters(url, ua, at):
 			else:
 				sys.stderr.write('Rate limit exceeded; please wait before trying again.')
 				exit(-1)
+		elif(response.status_code in (401, 403)):
+			sys.stderr.write('Not authorized or forbidden, check access token!')
 		else:
 			print(response.status_code)
 			return None
@@ -83,7 +112,7 @@ def get_repeaters(url, ua, at):
 	exit(-1)
 
 #Map repeaterbook entry to GD77 channel format
-def map_rep2chn(rep, ts1_ta, ts2_ta, fm_bw):
+def map_rep2chn(rep: {}, ts1_ta: str, ts2_ta: str, fm_bw: float) -> {}:
 	chn = {}
 	chn['Contact'] = 'None' if(rep['DMR'] == 'Yes') else ''
 	chn['Timeslot'] = '1' if(rep['DMR'] == 'Yes') else ''
@@ -161,14 +190,34 @@ def map_rep2chn(rep, ts1_ta, ts2_ta, fm_bw):
 	return chn	
 
 #Extract channel name from zone channel dictionary - lambda expression for zone sort
-def get_channelNameDistance(chnND):
+def get_channelNameDistance(chnND: str) -> float:
 	return chnND[1]
 
 #Extract channel name from channel dictionary - lambda expression for channel sort
-def get_distance(chnDict):
+def get_distance(chnDict: str) -> float:
 	return distance(float(chnDict['Latitude'].replace(',', '.')), float(chnDict['Longitude'].replace(',', '.')), lat, lon)
 
-def main(argv):
+def save_rate_limit():
+	if(not retry_after_date is None and retry_after_date > datetime.now()):
+		with open('next.retry', "w") as nrfile:
+			nrfile.write(retry_after_date.isoformat())
+
+def main(argv: []):
+	#Avoid early restart after rate limit
+	global retry_after_date
+	atexit.register(save_rate_limit)
+	try:
+		with open('next.retry', "r") as nrfile:
+			ra_str = nrfile.read()
+			if(len(ra_str) > 0):
+				retry_after_date = datetime.fromisoformat(ra_str)
+		os.remove('next.retry')
+	except FileNotFoundError:
+		pass
+	if (not retry_after_date is None and retry_after_date > datetime.now()):
+		sys.stderr.write('Rate limit exceeded; please wait before trying again.')
+		exit(-1)
+
 	confn = "convert.yaml"
 	if(len(argv) > 0):
 		confn = argv[0]
