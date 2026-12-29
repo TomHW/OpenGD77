@@ -28,19 +28,13 @@ import csv
 import sys
 import pickle
 import yaml
-import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-import atexit
-from click.exceptions import FileError
-import os
+from pathlib import Path
 
 # globals for get_distance lambda expression
 lat = 0.0
 lon = 0.0
-
-# global for Retry-After
-retry_after_date = None
 
 #Calculate the orthodrom between two positions
 def distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -56,60 +50,57 @@ def distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 	d = earthRadius * c  # in km
 	return d
 
-#Get timespan from Retry-After header
-def retry_after_seconds(value: str | None, now: datetime) -> int | None:
-    if value is None:
-        return None
-    value = value.strip()
+RETRY_FILE = Path('next.retry')
+
+
+def check_cooldown():
     try:
-        if value.isascii() and value.isdecimal():
-            return int(value)
-        retry_at = parsedate_to_datetime(value)
-        if retry_at.tzinfo is None:
-            return None
-        return max(0, ceil((retry_at - now).total_seconds()))
-    except (TypeError, ValueError, OverflowError):
-        return None
+        deadline = datetime.fromisoformat(RETRY_FILE.read_text().strip())
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        sys.exit('Cannot read next.retry. Check the file before retrying.')
+    # Older versions saved local times without a time zone.
+    if(deadline > datetime.now(deadline.tzinfo)):
+        sys.exit(f'Rate limited until {deadline.isoformat()}')
 
 
-#Download repeaters from repeaterbook (json format)
-def get_repeaters(url: str, ua: str, at: str) -> [str] | None:
-	global retry_after_date
-	
-	headers = {
-	    'User-Agent': ua,
-	    'X-RB-App-Token': at
-	}
-	for i in range(1, 3):
-		response = requests.get(url, headers=headers, allow_redirects=False)
-		if(response.status_code < 300 ):
-			result = []
-			repeaters = json.loads(response.content)['results']
-			for rep in repeaters:
-				if(rep['Operational Status'] == 'On-air' and (rep['DMR'] == 'Yes' or rep['FM Analog'] == 'Yes')):
-					result.append(rep)
-			return result
-		elif(response.status_code < 400):
-			sys.stderr.write('Redirects prohibited, processing stopped.')
-			exit(-2)
-		elif(response.status_code == 429):
-			ra = retry_after_seconds(response.headers.get('Retry-After'), datetime.now())
-			if(not ra is None):
-				retry_after_date = datetime.now() + timedelta(seconds=ra)
-				print(f'{i}. Request: Rate limit exceeded, waiting for {ra} seconds!')
-				time.sleep(int(ra))
-				print('Proceeding...')
-				continue
-			else:
-				sys.stderr.write('Rate limit exceeded; please wait before trying again.')
-				exit(-1)
-		elif(response.status_code in (401, 403)):
-			sys.stderr.write('Not authorized or forbidden, check access token!')
-		else:
-			print(response.status_code)
-			return None
-	sys.stderr.write('Multiple rate limit exceptions, stopped!')
-	exit(-1)
+def stop_for_rate_limit(value):
+    value = (value or '').strip()
+    try:
+        if(value.isascii() and value.isdecimal()):
+            deadline = datetime.now(timezone.utc) + timedelta(seconds=int(value))
+        else:
+            deadline = parsedate_to_datetime(value)
+            if(deadline.tzinfo is None):
+                raise ValueError
+    except (ValueError, TypeError, OverflowError):
+        sys.exit('Rate limited. No valid Retry-After; wait before trying again.')
+
+    # Save before stopping, not during interpreter shutdown.
+    try:
+        RETRY_FILE.write_text(deadline.isoformat())
+    except OSError:
+        sys.exit(f'Could not save cooldown. Wait until {deadline.isoformat()}')
+    sys.exit(f'Rate limited until {deadline.isoformat()}')
+
+
+def get_repeaters(url: str, ua: str, at: str) -> list:
+    check_cooldown()
+    headers = {'User-Agent': ua, 'X-RB-App-Token': at}
+    response = requests.get(url, headers=headers, allow_redirects=False)
+    if(response.status_code == 429):
+        stop_for_rate_limit(response.headers.get('Retry-After'))
+    if(response.status_code in (401, 403)):
+        sys.exit('Access denied. Check authorization before trying again.')
+    if(not 200 <= response.status_code < 300):
+        sys.exit(f'RepeaterBook returned HTTP {response.status_code}. Stopping.')
+
+    return [
+        rep for rep in json.loads(response.content)['results']
+        if rep['Operational Status'] == 'On-air'
+        and (rep['DMR'] == 'Yes' or rep['FM Analog'] == 'Yes')
+    ]
 
 #Map repeaterbook entry to GD77 channel format
 def map_rep2chn(rep: {}, ts1_ta: str, ts2_ta: str, fm_bw: float) -> {}:
@@ -197,27 +188,7 @@ def get_channelNameDistance(chnND: str) -> float:
 def get_distance(chnDict: str) -> float:
 	return distance(float(chnDict['Latitude'].replace(',', '.')), float(chnDict['Longitude'].replace(',', '.')), lat, lon)
 
-def save_rate_limit():
-	if(not retry_after_date is None and retry_after_date > datetime.now()):
-		with open('next.retry', "w") as nrfile:
-			nrfile.write(retry_after_date.isoformat())
-
 def main(argv: []):
-	#Avoid early restart after rate limit
-	global retry_after_date
-	atexit.register(save_rate_limit)
-	try:
-		with open('next.retry', "r") as nrfile:
-			ra_str = nrfile.read()
-			if(len(ra_str) > 0):
-				retry_after_date = datetime.fromisoformat(ra_str)
-		os.remove('next.retry')
-	except FileNotFoundError:
-		pass
-	if (not retry_after_date is None and retry_after_date > datetime.now()):
-		sys.stderr.write('Rate limit exceeded; please wait before trying again.')
-		exit(-1)
-
 	confn = "convert.yaml"
 	if(len(argv) > 0):
 		confn = argv[0]
